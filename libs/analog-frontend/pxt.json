@@ -1,0 +1,14 @@
+{
+    "name": "analog-frontend",
+    "description": "Operational amplifiers (OpAmp) and analog comparators with MCU-dependent feature gating",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "analog.ts"
+    ],
+    "public": true,
+    "dependencies": {
+        "core": "file:../core"
+    }
+}
