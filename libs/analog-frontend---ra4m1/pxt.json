@@ -1,0 +1,11 @@
+{
+    "name": "analog-frontend---ra4m1",
+    "additionalFilePath": "../analog-frontend",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "analog.ts",
+        "analog.cpp"
+    ]
+}
