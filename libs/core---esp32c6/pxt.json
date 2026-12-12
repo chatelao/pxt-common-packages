@@ -52,6 +52,10 @@
         "partitions.csv",
         "idf_component.yml"
     ],
+    "generatedFiles": [
+        "build/bootloader.b64",
+        "build/partition-table.b64"
+    ],
     "dalDTS": {
         "includeDirs": [
             "main"
