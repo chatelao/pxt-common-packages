@@ -4,6 +4,8 @@
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 #include "driver/rmt_tx.h"
+#include "soc/soc_caps.h"
+#include "esp_rom_sys.h"
 #endif
 
 #define LIGHTMODE_DOTSTAR 4
@@ -38,27 +40,37 @@ static void ensure_rmt_channel(int gpio_num) {
         enc_cfg.bit1.level1 = 0;
         enc_cfg.bit1.duration1 = 3;
         enc_cfg.flags.msb_first = 1;
-        if (rmt_new_bytes_encoder(&enc_cfg, &s_rmt_enc) != ESP_OK) {
+        esp_err_t err = rmt_new_bytes_encoder(&enc_cfg, &s_rmt_enc);
+        if (err != ESP_OK) {
+            DMESG("light: rmt_new_bytes_encoder failed: %d", (int)err);
             s_rmt_enc = NULL;
             return;
         }
     }
+
     rmt_tx_channel_config_t tx_cfg = {};
     tx_cfg.gpio_num = (gpio_num_t)gpio_num;
     tx_cfg.clk_src = RMT_CLK_SRC_DEFAULT;
-    tx_cfg.resolution_hz = 10 * 1000 * 1000; // 10 MHz
-    tx_cfg.mem_block_symbols = 48;
+    tx_cfg.resolution_hz = 10 * 1000 * 1000; // 10 MHz (100 ns/tick)
+    tx_cfg.mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL; // 48 on C6, 64 on ESP32/S2
     tx_cfg.trans_queue_depth = 4;
-    if (rmt_new_tx_channel(&tx_cfg, &s_rmt_chan) == ESP_OK) {
-        if (rmt_enable(s_rmt_chan) == ESP_OK) {
-            s_rmt_pin = gpio_num;
-        } else {
-            rmt_del_channel(s_rmt_chan);
-            s_rmt_chan = NULL;
-        }
-    } else {
+    tx_cfg.flags.with_dma = 0; // ESP32-C6 has no RMT DMA
+
+    esp_err_t err = rmt_new_tx_channel(&tx_cfg, &s_rmt_chan);
+    if (err != ESP_OK) {
+        DMESG("light: rmt_new_tx_channel(gpio=%d) failed: %d", gpio_num, (int)err);
         s_rmt_chan = NULL;
+        return;
     }
+
+    err = rmt_enable(s_rmt_chan);
+    if (err != ESP_OK) {
+        DMESG("light: rmt_enable(gpio=%d) failed: %d", gpio_num, (int)err);
+        rmt_del_channel(s_rmt_chan);
+        s_rmt_chan = NULL;
+        return;
+    }
+    s_rmt_pin = gpio_num;
 }
 #endif
 
@@ -68,14 +80,17 @@ void sendBuffer(DigitalInOutPin data, DigitalInOutPin clk, int mode, Buffer buf)
         return;
     }
     int dataPin = data->getGpioNum();
-    if (dataPin < 0) {
+    if (dataPin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(dataPin)) {
+        DMESG("light: invalid dataPin=%d", dataPin);
         return;
     }
 
     if ((mode & 0xff) == LIGHTMODE_DOTSTAR && clk) {
         int clkPin = clk->getGpioNum();
-        if (clkPin < 0)
+        if (clkPin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(clkPin)) {
+            DMESG("light: invalid clkPin=%d", clkPin);
             return;
+        }
         gpio_set_direction((gpio_num_t)dataPin, GPIO_MODE_OUTPUT);
         gpio_set_direction((gpio_num_t)clkPin, GPIO_MODE_OUTPUT);
         for (int i = 0; i < buf->length; i++) {
@@ -94,10 +109,24 @@ void sendBuffer(DigitalInOutPin data, DigitalInOutPin clk, int mode, Buffer buf)
     if (s_rmt_chan && s_rmt_enc) {
         rmt_transmit_config_t tx_conf = {};
         tx_conf.loop_count = 0;
-        if (rmt_transmit(s_rmt_chan, s_rmt_enc, buf->data, buf->length, &tx_conf) == ESP_OK) {
-            // Bounded wait so unemulated RMT in QEMU cannot deadlock
-            rmt_tx_wait_all_done(s_rmt_chan, pdMS_TO_TICKS(50));
+        tx_conf.flags.eot_level = 0; // Idle LOW for WS2812B reset
+
+        esp_err_t err = rmt_transmit(s_rmt_chan, s_rmt_enc, buf->data, buf->length, &tx_conf);
+        if (err != ESP_OK) {
+            DMESG("light: rmt_transmit(gpio=%d, len=%d) failed: %d", dataPin, buf->length, (int)err);
+            return;
         }
+
+        // timeout_ms is in milliseconds (NOT FreeRTOS ticks!); ~10 us/byte + 50 ms margin
+        int timeout_ms = (buf->length / 100) + 50;
+        err = rmt_tx_wait_all_done(s_rmt_chan, timeout_ms);
+        if (err != ESP_OK) {
+            DMESG("light: rmt_tx_wait_all_done(gpio=%d) failed: %d", dataPin, (int)err);
+            return;
+        }
+
+        // Guarantee WS2812B-V5 latch/reset time (>280 us LOW) before next frame
+        esp_rom_delay_us(300);
     }
 #endif
 }
