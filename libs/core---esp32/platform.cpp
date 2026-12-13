@@ -137,7 +137,7 @@ extern "C" void pxt_nvs_ensure_init(void) {
     if (nvsInitialized)
         return;
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    if (err != ESP_OK) {
         nvs_flash_erase();
         err = nvs_flash_init();
     }
