@@ -109,7 +109,7 @@ declare namespace _wifi {
 
     /** Register or update a Web Dashboard widget. */
     //% shim=_wifi::dashboardUpsertWidget
-    function dashboardUpsertWidget(id: int32, kind: int32, label: string, minVal: int32, maxVal: int32, value: int32, text: string): void;
+    function dashboardUpsertWidget(id: int32, kind: int32, label: string, minVal: int32, maxVal: int32, value: int32, text: string, order: int32): void;
 
     /** Pop the next queued (widgetId, value) event from the Web Dashboard as an 8-byte buffer, or empty buffer if none. */
     //% shim=_wifi::dashboardNextEvent

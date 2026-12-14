@@ -370,7 +370,7 @@ namespace pxsim._wifi {
     export function dashboardClear(): void {
     }
 
-    export function dashboardUpsertWidget(id: int32, kind: int32, label: string, minVal: int32, maxVal: int32, value: int32, text: string): void {
+    export function dashboardUpsertWidget(id: int32, kind: int32, label: string, minVal: int32, maxVal: int32, value: int32, text: string, order: int32): void {
     }
 
     export function dashboardNextEvent(): RefBuffer {

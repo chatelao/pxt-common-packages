@@ -123,8 +123,8 @@ namespace net {
             _wifi.dashboardClear()
         }
 
-        public dashboardUpsertWidget(id: number, kind: number, label: string, minVal: number, maxVal: number, value: number, text: string): void {
-            _wifi.dashboardUpsertWidget(id, kind, label, minVal, maxVal, value, text)
+        public dashboardUpsertWidget(id: number, kind: number, label: string, minVal: number, maxVal: number, value: number, text: string, order: number): void {
+            _wifi.dashboardUpsertWidget(id, kind, label, minVal, maxVal, value, text, order)
         }
 
         public dashboardNextEvent(): Buffer {

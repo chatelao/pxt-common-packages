@@ -38,6 +38,7 @@ struct DashboardWidget {
     int32_t maxVal;
     int32_t value;
     char text[64];
+    int32_t order;
     bool pendingValue;
     int32_t pendingClicks;
 };
@@ -529,11 +530,28 @@ esp_err_t dash_state_handler(httpd_req_t *req) {
     json += "{\"title\":";
     appendJsonEscaped(json, _dashTitle);
     json += ",\"w\":[";
-    bool first = true;
+    int orderIdx[MAX_WIDGETS];
+    int activeCount = 0;
     for (int i = 0; i < _widgetCount; ++i) {
-        const DashboardWidget& w = _widgets[i];
-        if (!w.active)
-            continue;
+        if (_widgets[i].active)
+            orderIdx[activeCount++] = i;
+    }
+    for (int i = 1; i < activeCount; ++i) {
+        int key = orderIdx[i];
+        int j = i - 1;
+        while (j >= 0) {
+            const DashboardWidget& a = _widgets[orderIdx[j]];
+            const DashboardWidget& b = _widgets[key];
+            if (a.order < b.order || (a.order == b.order && a.id <= b.id))
+                break;
+            orderIdx[j + 1] = orderIdx[j];
+            j--;
+        }
+        orderIdx[j + 1] = key;
+    }
+    bool first = true;
+    for (int i = 0; i < activeCount; ++i) {
+        const DashboardWidget& w = _widgets[orderIdx[i]];
         if (!first)
             json.push_back(',');
         first = false;
@@ -710,7 +728,7 @@ void dashboardClear() {
 
 /** Register or update a Web Dashboard widget. */
 //%
-void dashboardUpsertWidget(int id, int kind, String label, int minVal, int maxVal, int value, String text) {
+void dashboardUpsertWidget(int id, int kind, String label, int minVal, int maxVal, int value, String text, int order) {
     ensureDashMutex();
     xSemaphoreTake(_dashMutex, portMAX_DELAY);
 
@@ -735,6 +753,7 @@ void dashboardUpsertWidget(int id, int kind, String label, int minVal, int maxVa
         target->maxVal = maxVal;
         target->value = value;
         strlcpy(target->text, text ? text->getUTF8Data() : "", sizeof(target->text));
+        target->order = order;
     }
 
     xSemaphoreGive(_dashMutex);

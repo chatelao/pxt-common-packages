@@ -85,7 +85,7 @@ namespace net {
         public dashboardClear(): void {
         }
 
-        public dashboardUpsertWidget(id: number, kind: number, label: string, minVal: number, maxVal: number, value: number, text: string): void {
+        public dashboardUpsertWidget(id: number, kind: number, label: string, minVal: number, maxVal: number, value: number, text: string, order: number): void {
         }
 
         public dashboardNextEvent(): Buffer {

@@ -19,11 +19,19 @@ namespace web {
         maxVal: number;
         value: number;
         text: string;
+        order: number;
         onNumber?: (v: number) => void;
         onClick?: () => void;
     }
 
+    interface OrderOverride {
+        label: string;
+        order: number;
+    }
+
+    const UNORDERED = 0x7fffffff;
     let _widgets: WidgetEntry[] = [];
+    let _orderOverrides: OrderOverride[] = [];
     let _nextId = 0;
     let _listenerInstalled = false;
 
@@ -68,6 +76,14 @@ namespace web {
         return undefined;
     }
 
+    function findOrderOverride(label: string): number {
+        for (let i = 0; i < _orderOverrides.length; i++) {
+            if (_orderOverrides[i].label === label)
+                return _orderOverrides[i].order;
+        }
+        return UNORDERED;
+    }
+
     function findOrCreate(kind: WidgetKind, label: string): WidgetEntry {
         for (let i = 0; i < _widgets.length; i++) {
             if (_widgets[i].label === label && _widgets[i].kind === kind)
@@ -81,6 +97,7 @@ namespace web {
             maxVal: 255,
             value: 0,
             text: "",
+            order: findOrderOverride(label),
         };
         _widgets.push(entry);
         return entry;
@@ -89,7 +106,7 @@ namespace web {
     function syncWidget(w: WidgetEntry): void {
         const c = getController();
         if (c)
-            c.dashboardUpsertWidget(w.id, w.kind, w.label, w.minVal, w.maxVal, w.value, w.text);
+            c.dashboardUpsertWidget(w.id, w.kind, w.label, w.minVal, w.maxVal, w.value, w.text, w.order);
     }
 
     /**
@@ -246,12 +263,41 @@ namespace web {
     /**
      * Display or update a live text readout on the webpage.
      */
-    //% blockId=web_set_status block="set web status $label to $text"
-    //% label.defl="Status" text.defl="Ready"
+    //% blockId=web_set_status block="set web status $label to $text||order $order"
+    //% label.defl="Status" text.defl="Ready" order.defl=0
     //% group="Values" weight=50
-    export function setStatus(label: string, text: string): void {
+    export function setStatus(label: string, text: string, order?: number): void {
         const w = findOrCreate(WidgetKind.Status, label);
         w.text = text || "";
+        if (order !== undefined)
+            w.order = order | 0;
         syncWidget(w);
+    }
+
+    /**
+     * Set the display order (index) of a web dashboard element. Lower values appear first.
+     */
+    //% blockId=web_set_order block="set web order of $label to $order"
+    //% label.defl="Color" order.defl=0
+    //% group="Controls" weight=75
+    export function setOrder(label: string, order: number): void {
+        const ord = order | 0;
+        let updatedOverride = false;
+        for (let i = 0; i < _orderOverrides.length; i++) {
+            if (_orderOverrides[i].label === label) {
+                _orderOverrides[i].order = ord;
+                updatedOverride = true;
+                break;
+            }
+        }
+        if (!updatedOverride)
+            _orderOverrides.push({ label, order: ord });
+
+        for (let i = 0; i < _widgets.length; i++) {
+            if (_widgets[i].label === label) {
+                _widgets[i].order = ord;
+                syncWidget(_widgets[i]);
+            }
+        }
     }
 }
