@@ -1,7 +1,7 @@
 /**
  * Thread (IEEE 802.15.4 / OpenThread) IPv6 Mesh Intercomm
  */
-//% color=#00A88F weight=93 icon="\uf1e0" groups='["Network", "Send", "Receive"]'
+//% color=#00A88F weight=43 advanced=true icon="\uf1e0" groups='["Network", "Send", "Receive"]'
 namespace thread {
     const EVT_PACKET = 1;
     const EVT_ROLE_CHANGED = 2;

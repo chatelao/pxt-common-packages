@@ -1,7 +1,7 @@
 /**
  * Zigbee 3.0 (IEEE 802.15.4) Mesh Intercomm & Smart Home Automation
  */
-//% color=#E67E22 weight=92 icon="\uf0e8" groups='["Network", "Intercomm", "Home Automation"]'
+//% color=#E67E22 weight=42 advanced=true icon="\uf0e8" groups='["Network", "Intercomm", "Home Automation"]'
 namespace zigbee {
     const EVT_JOINED = 1;
     const EVT_PACKET = 2;

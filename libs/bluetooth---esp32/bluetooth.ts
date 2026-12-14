@@ -1,7 +1,7 @@
 /**
  * Bluetooth Low Energy (BLE 5.3) UART, Beacons, and Scanning
  */
-//% color=#0082FB weight=95 icon="\uf294" groups='["UART", "Beacons", "Scanner", "Connection"]'
+//% color=#0082FB weight=44 advanced=true icon="\uf294" groups='["UART", "Beacons", "Scanner", "Connection"]'
 namespace bluetooth {
     const EVT_CONNECTED = 1;
     const EVT_DISCONNECTED = 2;
