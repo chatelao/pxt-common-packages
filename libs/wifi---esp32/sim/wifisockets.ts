@@ -145,8 +145,26 @@ namespace pxsim {
         }
     }
 
+    export interface SimDashboardWidget {
+        id: number;
+        kind: number;
+        label: string;
+        minVal: number;
+        maxVal: number;
+        value: number;
+        text: string;
+        order: number;
+    }
+
     export class WifiSocketState {
-        sockets: WifiSocket[] = [null]
+        sockets: WifiSocket[] = [null];
+        dashActive: boolean = false;
+        dashCollapsed: boolean = false;
+        dashTitle: string = "MakeCode Control";
+        dashWidgets: SimDashboardWidget[] = [];
+        dashEvents: [number, number][] = [];
+        dashBusyId: number = -1;
+        dashSig: string = "";
     }
 }
 
@@ -361,20 +379,395 @@ namespace pxsim._wifi {
         return apClients
     }
 
+    const DASH_PANEL_ID = "sim-web-dashboard";
+    const DASH_STYLE_ID = "sim-web-dashboard-style";
+    const DASH_SWATCHES = ["#ff2424", "#ffd9a0", "#ffb300", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#000000"];
+
+    function dashHex(n: number): string {
+        return "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+    }
+
+    function dashParseColor(h: string): number {
+        return parseInt(h.slice(1), 16) & 0xffffff;
+    }
+
+    function dashParseDropdown(raw: string): { labels: string[]; values: string[] } {
+        const labels: string[] = [];
+        const values: string[] = [];
+        const parts = (raw || "").split(",");
+        for (let i = 0; i < parts.length; i++) {
+            const item = parts[i].trim();
+            if (!item) continue;
+            const eq = item.indexOf("=");
+            if (eq >= 0) {
+                const disp = item.slice(0, eq).trim();
+                const val = item.slice(eq + 1).trim();
+                labels.push(disp || val);
+                values.push(val);
+            } else {
+                labels.push(item);
+                values.push(item);
+            }
+        }
+        return { labels, values };
+    }
+
+    function dashEnsureStyle(): void {
+        if (typeof document === "undefined" || document.getElementById(DASH_STYLE_ID))
+            return;
+        const st = document.createElement("style");
+        st.id = DASH_STYLE_ID;
+        st.textContent = `
+#${DASH_PANEL_ID}{flex:0 0 auto;max-height:48%;overflow-y:auto;background:#101521;color:#f1f5f9;border-top:2px solid #14b8a6;padding:8px 10px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;box-sizing:border-box}
+#${DASH_PANEL_ID} *{box-sizing:border-box}
+#${DASH_PANEL_ID} .swd-hdr{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;cursor:pointer;user-select:none}
+#${DASH_PANEL_ID} .swd-title{font-weight:700;font-size:12px;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#${DASH_PANEL_ID} .swd-tog{background:#1b2234;color:#94a3b8;border:1px solid #2d3752;border-radius:6px;padding:1px 7px;font-size:11px;cursor:pointer}
+#${DASH_PANEL_ID} .swd-grid{display:flex;flex-direction:column;gap:6px}
+#${DASH_PANEL_ID} .swd-card{background:#1b2234;border:1px solid #2d3752;border-radius:8px;padding:7px 9px}
+#${DASH_PANEL_ID} .swd-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px}
+#${DASH_PANEL_ID} .swd-lbl{font-weight:600;font-size:11.5px;color:#f1f5f9}
+#${DASH_PANEL_ID} .swd-val{font-family:ui-monospace,monospace;font-size:10.5px;background:#0f1420;padding:1px 6px;border-radius:999px;border:1px solid #2d3752;color:#cbd5e1}
+#${DASH_PANEL_ID} input[type=range]{width:100%;height:20px;accent-color:#14b8a6;cursor:pointer;margin:0}
+#${DASH_PANEL_ID} .swd-cwrap{display:flex;align-items:center;gap:6px}
+#${DASH_PANEL_ID} input[type=color]{width:30px;height:24px;border:0;background:none;padding:0;cursor:pointer;border-radius:4px}
+#${DASH_PANEL_ID} .swd-sws{display:flex;flex-wrap:wrap;gap:4px;flex:1}
+#${DASH_PANEL_ID} .swd-sw{width:16px;height:16px;border-radius:50%;border:1px solid rgba(255,255,255,.3);cursor:pointer;padding:0}
+#${DASH_PANEL_ID} .swd-btn{width:100%;min-height:28px;border:0;border-radius:7px;background:#14b8a6;color:#042f2e;font-weight:700;font-size:12px;cursor:pointer}
+#${DASH_PANEL_ID} .swd-btn:active{opacity:.85}
+#${DASH_PANEL_ID} .swd-sel{width:100%;min-height:28px;border-radius:7px;border:1px solid #2d3752;background:#0f1420;color:#f1f5f9;padding:3px 7px;font-size:11.5px;font-weight:600;cursor:pointer}
+#${DASH_PANEL_ID} .swd-st{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#${DASH_PANEL_ID} .swd-empty{text-align:center;color:#94a3b8;padding:10px;border:1px dashed #2d3752;border-radius:8px;font-size:11px}
+`;
+        document.head.appendChild(st);
+    }
+
+    function dashPushEvent(state: WifiSocketState, id: number, val: number): void {
+        state.dashEvents.push([id | 0, val | 0]);
+        _raiseEvent(WifiEvent.DashboardUpdated);
+    }
+
+    function dashSortedWidgets(state: WifiSocketState): SimDashboardWidget[] {
+        return state.dashWidgets.slice().sort((a, b) => {
+            if (a.order !== b.order) return a.order - b.order;
+            return a.id - b.id;
+        });
+    }
+
+    function dashRender(state: WifiSocketState): void {
+        if (typeof document === "undefined" || !document.body)
+            return;
+        if (!state.dashActive) {
+            const existing = document.getElementById(DASH_PANEL_ID);
+            if (existing) existing.remove();
+            document.body.style.display = "";
+            document.body.style.flexDirection = "";
+            return;
+        }
+
+        dashEnsureStyle();
+        document.body.style.display = "flex";
+        document.body.style.flexDirection = "column";
+        const firstEl = document.body.firstElementChild as HTMLElement | null;
+        if (firstEl && firstEl.id !== DASH_PANEL_ID) {
+            firstEl.style.flex = "1 1 0";
+            firstEl.style.minHeight = "120px";
+        }
+
+        let panel = document.getElementById(DASH_PANEL_ID) as HTMLDivElement | null;
+        if (!panel) {
+            panel = document.createElement("div");
+            panel.id = DASH_PANEL_ID;
+            document.body.appendChild(panel);
+            state.dashSig = "";
+        }
+
+        const sorted = dashSortedWidgets(state);
+        const sig = JSON.stringify([
+            state.dashTitle,
+            state.dashCollapsed,
+            sorted.map(w => [w.id, w.kind, w.label, w.minVal, w.maxVal, w.kind === 5 ? w.text : ""])
+        ]);
+
+        if (sig === state.dashSig) {
+            dashSync(state, sorted);
+            return;
+        }
+        state.dashSig = sig;
+        panel.innerHTML = "";
+
+        const hdr = document.createElement("div");
+        hdr.className = "swd-hdr";
+        const titleEl = document.createElement("span");
+        titleEl.className = "swd-title";
+        titleEl.textContent = "🌐 " + (state.dashTitle || "MakeCode Control");
+        const togBtn = document.createElement("button");
+        togBtn.type = "button";
+        togBtn.className = "swd-tog";
+        togBtn.textContent = state.dashCollapsed ? "▲" : "▼";
+        hdr.onclick = () => {
+            state.dashCollapsed = !state.dashCollapsed;
+            dashRender(state);
+        };
+        hdr.appendChild(titleEl);
+        hdr.appendChild(togBtn);
+        panel.appendChild(hdr);
+
+        if (state.dashCollapsed)
+            return;
+
+        const grid = document.createElement("div");
+        grid.className = "swd-grid";
+        panel.appendChild(grid);
+
+        if (!sorted.length) {
+            const empty = document.createElement("div");
+            empty.className = "swd-empty";
+            empty.textContent = "No web controls added yet.";
+            grid.appendChild(empty);
+            return;
+        }
+
+        for (const w of sorted) {
+            const card = document.createElement("div");
+            card.className = "swd-card";
+            card.dataset.id = String(w.id);
+
+            if (w.kind === 1) {
+                const hex = dashHex(w.value);
+                const row = document.createElement("div");
+                row.className = "swd-row";
+                const lbl = document.createElement("span");
+                lbl.className = "swd-lbl";
+                lbl.textContent = w.label;
+                const valEl = document.createElement("span");
+                valEl.className = "swd-val";
+                valEl.id = "swd-v-" + w.id;
+                valEl.textContent = hex;
+                row.appendChild(lbl);
+                row.appendChild(valEl);
+                card.appendChild(row);
+
+                const cwrap = document.createElement("div");
+                cwrap.className = "swd-cwrap";
+                const inp = document.createElement("input");
+                inp.type = "color";
+                inp.id = "swd-i-" + w.id;
+                inp.value = hex;
+                const sws = document.createElement("div");
+                sws.className = "swd-sws";
+
+                const applyColor = (hv: string) => {
+                    inp.value = hv;
+                    valEl.textContent = hv;
+                    const num = dashParseColor(hv);
+                    w.value = num;
+                    dashPushEvent(state, w.id, num);
+                };
+                inp.onfocus = () => { state.dashBusyId = w.id; };
+                inp.onblur = () => { if (state.dashBusyId === w.id) state.dashBusyId = -1; };
+                inp.oninput = () => { state.dashBusyId = w.id; applyColor(inp.value); };
+                inp.onchange = () => { state.dashBusyId = -1; applyColor(inp.value); };
+
+                for (const sc of DASH_SWATCHES) {
+                    const sw = document.createElement("button");
+                    sw.type = "button";
+                    sw.className = "swd-sw";
+                    sw.style.background = sc;
+                    sw.onclick = () => applyColor(sc);
+                    sws.appendChild(sw);
+                }
+                cwrap.appendChild(inp);
+                cwrap.appendChild(sws);
+                card.appendChild(cwrap);
+            } else if (w.kind === 2) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "swd-btn";
+                btn.textContent = w.label;
+                btn.onclick = () => dashPushEvent(state, w.id, 1);
+                card.appendChild(btn);
+            } else if (w.kind === 3) {
+                const row = document.createElement("div");
+                row.className = "swd-row";
+                const lbl = document.createElement("span");
+                lbl.className = "swd-lbl";
+                lbl.textContent = w.label;
+                const valEl = document.createElement("span");
+                valEl.className = "swd-val";
+                valEl.id = "swd-v-" + w.id;
+                valEl.textContent = String(w.value);
+                row.appendChild(lbl);
+                row.appendChild(valEl);
+                card.appendChild(row);
+
+                const inp = document.createElement("input");
+                inp.type = "range";
+                inp.id = "swd-i-" + w.id;
+                inp.min = String(w.minVal);
+                inp.max = String(w.maxVal);
+                inp.value = String(w.value);
+                inp.onpointerdown = () => { state.dashBusyId = w.id; };
+                inp.onpointerup = () => { if (state.dashBusyId === w.id) state.dashBusyId = -1; };
+                inp.oninput = () => {
+                    state.dashBusyId = w.id;
+                    const v = parseInt(inp.value, 10) || 0;
+                    w.value = v;
+                    valEl.textContent = String(v);
+                    dashPushEvent(state, w.id, v);
+                };
+                inp.onchange = () => {
+                    state.dashBusyId = -1;
+                    const v = parseInt(inp.value, 10) || 0;
+                    w.value = v;
+                    valEl.textContent = String(v);
+                    dashPushEvent(state, w.id, v);
+                };
+                card.appendChild(inp);
+            } else if (w.kind === 5) {
+                const parsed = dashParseDropdown(w.text);
+                const row = document.createElement("div");
+                row.className = "swd-row";
+                const lbl = document.createElement("span");
+                lbl.className = "swd-lbl";
+                lbl.textContent = w.label;
+                const valEl = document.createElement("span");
+                valEl.className = "swd-val";
+                valEl.id = "swd-v-" + w.id;
+                row.appendChild(lbl);
+                row.appendChild(valEl);
+                card.appendChild(row);
+
+                const sel = document.createElement("select") as HTMLSelectElement & { _vals?: string[] };
+                sel.className = "swd-sel";
+                sel.id = "swd-i-" + w.id;
+                sel._vals = parsed.values;
+                for (let i = 0; i < parsed.labels.length; i++) {
+                    const op = document.createElement("option");
+                    op.value = String(i);
+                    op.textContent = parsed.labels[i];
+                    sel.appendChild(op);
+                }
+                const idx = parsed.values.length ? Math.max(0, Math.min(parsed.values.length - 1, w.value | 0)) : -1;
+                sel.selectedIndex = idx;
+                valEl.textContent = idx >= 0 ? (parsed.values[idx] || "") : "";
+                sel.onfocus = () => { state.dashBusyId = w.id; };
+                sel.onblur = () => { if (state.dashBusyId === w.id) state.dashBusyId = -1; };
+                sel.onchange = () => {
+                    state.dashBusyId = -1;
+                    const i = sel.selectedIndex;
+                    w.value = i;
+                    valEl.textContent = parsed.values[i] || "";
+                    dashPushEvent(state, w.id, i);
+                };
+                card.appendChild(sel);
+            } else {
+                const st = document.createElement("div");
+                st.className = "swd-st";
+                const lbl = document.createElement("span");
+                lbl.className = "swd-lbl";
+                lbl.textContent = w.label;
+                const valEl = document.createElement("span");
+                valEl.className = "swd-val";
+                valEl.id = "swd-v-" + w.id;
+                valEl.textContent = w.text || "";
+                st.appendChild(lbl);
+                st.appendChild(valEl);
+                card.appendChild(st);
+            }
+            grid.appendChild(card);
+        }
+    }
+
+    function dashSync(state: WifiSocketState, sorted: SimDashboardWidget[]): void {
+        for (const w of sorted) {
+            if (state.dashBusyId === w.id) continue;
+            const vEl = document.getElementById("swd-v-" + w.id);
+            const iEl = document.getElementById("swd-i-" + w.id) as (HTMLInputElement | (HTMLSelectElement & { _vals?: string[] }) | null);
+            if (w.kind === 1) {
+                const h = dashHex(w.value);
+                if (vEl) vEl.textContent = h;
+                if (iEl) (iEl as HTMLInputElement).value = h;
+            } else if (w.kind === 3) {
+                if (vEl) vEl.textContent = String(w.value);
+                if (iEl) (iEl as HTMLInputElement).value = String(w.value);
+            } else if (w.kind === 5) {
+                const sel = iEl as (HTMLSelectElement & { _vals?: string[] }) | null;
+                if (sel) {
+                    sel.selectedIndex = w.value;
+                    if (vEl && sel._vals) vEl.textContent = sel._vals[w.value] || "";
+                }
+            } else if (w.kind === 4) {
+                if (vEl) vEl.textContent = w.text || "";
+            }
+        }
+    }
+
     export function dashboardStart(title: string, captivePortal: boolean): void {
+        const state = getState();
+        state.dashTitle = title || "MakeCode Control";
+        state.dashActive = true;
+        dashRender(state);
     }
 
     export function dashboardStop(): void {
+        const state = getState();
+        state.dashActive = false;
+        dashRender(state);
     }
 
     export function dashboardClear(): void {
+        const state = getState();
+        state.dashWidgets = [];
+        state.dashEvents = [];
+        state.dashSig = "";
+        if (state.dashActive)
+            dashRender(state);
     }
 
     export function dashboardUpsertWidget(id: int32, kind: int32, label: string, minVal: int32, maxVal: int32, value: int32, text: string, order: int32): void {
+        const state = getState();
+        let target: SimDashboardWidget = null;
+        for (let i = 0; i < state.dashWidgets.length; i++) {
+            if (state.dashWidgets[i].id === id) {
+                target = state.dashWidgets[i];
+                break;
+            }
+        }
+        if (!target) {
+            target = {
+                id,
+                kind,
+                label: label || "",
+                minVal,
+                maxVal,
+                value,
+                text: text || "",
+                order
+            };
+            state.dashWidgets.push(target);
+        } else {
+            target.kind = kind;
+            target.label = label || "";
+            target.minVal = minVal;
+            target.maxVal = maxVal;
+            target.value = value;
+            target.text = text || "";
+            target.order = order;
+        }
+        if (state.dashActive)
+            dashRender(state);
     }
 
     export function dashboardNextEvent(): RefBuffer {
-        return new RefBuffer(new Uint8Array(0))
+        const state = getState();
+        if (!state.dashEvents.length)
+            return new RefBuffer(new Uint8Array(0));
+        const ev = state.dashEvents.shift();
+        const arr = new Int32Array(2);
+        arr[0] = ev[0];
+        arr[1] = ev[1];
+        return new RefBuffer(new Uint8Array(arr.buffer));
     }
 
     declare const enum WifiEvent {
