@@ -9,6 +9,7 @@ namespace web {
         Button = 2,
         Slider = 3,
         Status = 4,
+        Dropdown = 5,
     }
 
     interface WidgetEntry {
@@ -20,8 +21,11 @@ namespace web {
         value: number;
         text: string;
         order: number;
+        optionLabels?: string[];
+        optionValues?: string[];
         onNumber?: (v: number) => void;
         onClick?: () => void;
+        onDropdown?: (value: string) => void;
     }
 
     interface OrderOverride {
@@ -59,6 +63,12 @@ namespace web {
                 if (w.kind == WidgetKind.Button) {
                     if (w.onClick)
                         w.onClick();
+                } else if (w.kind == WidgetKind.Dropdown) {
+                    const vals = w.optionValues || [];
+                    const clamped = vals.length > 0 ? Math.max(0, Math.min(vals.length - 1, val | 0)) : 0;
+                    w.value = clamped;
+                    if (w.onDropdown)
+                        w.onDropdown(vals[clamped] || "");
                 } else {
                     w.value = val;
                     if (w.onNumber)
@@ -113,10 +123,27 @@ namespace web {
      * Start the WiFi Access Point (if not already active) and host the interactive Web Dashboard.
      * When a phone or laptop joins the WiFi network, the dashboard pops up automatically.
      */
-    //% blockId=web_start_dashboard
+    //% blockId=web_start_dashboard_step
     //% block="start web dashboard $title||ssid $ssid password $password captive portal $captivePortal"
     //% title.defl="MakeCode Control" ssid.defl="MakeCode-AP" password.defl="" captivePortal.defl=true
     //% group="Setup" weight=100
+    export function startWebDashboard(
+        title: string = "MakeCode Control",
+        ssid: string = "MakeCode-AP",
+        password: string = "",
+        captivePortal: boolean = true
+    ): void {
+        startDashboard(title, ssid, password, captivePortal);
+    }
+
+    /**
+     * Start the WiFi Access Point (if not already active) and host the interactive Web Dashboard.
+     * Returns true if the dashboard started successfully.
+     */
+    //% blockId=web_start_dashboard
+    //% block="start web dashboard $title||ssid $ssid password $password captive portal $captivePortal"
+    //% title.defl="MakeCode Control" ssid.defl="MakeCode-AP" password.defl="" captivePortal.defl=true
+    //% group="Setup" weight=95 advanced=true
     export function startDashboard(
         title: string = "MakeCode Control",
         ssid: string = "MakeCode-AP",
@@ -213,6 +240,69 @@ namespace web {
         syncWidget(w);
     }
 
+    function parseDropdownOptions(raw: string): { labels: string[]; values: string[] } {
+        const labels: string[] = [];
+        const values: string[] = [];
+        if (!raw) return { labels, values };
+        const parts = raw.split(",");
+        for (let i = 0; i < parts.length; i++) {
+            const item = parts[i].trim();
+            if (!item) continue;
+            const eq = item.indexOf("=");
+            if (eq >= 0) {
+                const disp = item.slice(0, eq).trim();
+                const val = item.slice(eq + 1).trim();
+                labels.push(disp || val);
+                values.push(val);
+            } else {
+                labels.push(item);
+                values.push(item);
+            }
+        }
+        return { labels, values };
+    }
+
+    function findDropdownOptionIndex(w: WidgetEntry, target: string): number {
+        const vals = w.optionValues || [];
+        const lbls = w.optionLabels || [];
+        for (let i = 0; i < vals.length; i++) {
+            if (vals[i] === target) return i;
+        }
+        for (let i = 0; i < lbls.length; i++) {
+            if (lbls[i] === target) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Add a Dropdown selector to the webpage and run code when the user picks an option.
+     * Options are comma-separated. Use "Display=Value" to separate display text from the constant value (otherwise both are identical).
+     */
+    //% blockId=web_on_dropdown_changed
+    //% block="on web dropdown $label options $options default $defaultValue changed"
+    //% draggableParameters="reporter"
+    //% label.defl="Mode" options.defl="Option 1,Option 2,Option 3" defaultValue.defl="Option 1"
+    //% group="Controls" weight=78
+    export function onDropdownChanged(
+        label: string,
+        options: string,
+        defaultValue: string,
+        handler: (value: string) => void
+    ): void {
+        ensureListener();
+        const w = findOrCreate(WidgetKind.Dropdown, label);
+        const parsed = parseDropdownOptions(options);
+        w.optionLabels = parsed.labels;
+        w.optionValues = parsed.values;
+        w.text = options || "";
+        w.minVal = 0;
+        w.maxVal = Math.max(0, parsed.values.length - 1);
+        const idx = defaultValue ? findDropdownOptionIndex(w, defaultValue.trim()) : 0;
+        w.value = idx >= 0 ? idx : 0;
+        w.onDropdown = handler;
+        syncWidget(w);
+    }
+
     /**
      * Get the current 24-bit color (0xRRGGBB) of a web color picker.
      */
@@ -258,6 +348,33 @@ namespace web {
         const v = Math.max(w.minVal, Math.min(w.maxVal, value | 0));
         w.value = v;
         syncWidget(w);
+    }
+
+    /**
+     * Get the current selected value of a web dropdown.
+     */
+    //% blockId=web_get_dropdown block="web dropdown $label"
+    //% label.defl="Mode"
+    //% group="Values" weight=52
+    export function dropdownValue(label: string): string {
+        const w = findOrCreate(WidgetKind.Dropdown, label);
+        const vals = w.optionValues || [];
+        return vals[w.value] || "";
+    }
+
+    /**
+     * Update a web dropdown's selected option from the board (by value or display text).
+     */
+    //% blockId=web_set_dropdown block="set web dropdown $label to $value"
+    //% label.defl="Mode" value.defl="Option 1"
+    //% group="Values" weight=51
+    export function setDropdown(label: string, value: string): void {
+        const w = findOrCreate(WidgetKind.Dropdown, label);
+        const idx = findDropdownOptionIndex(w, (value || "").trim());
+        if (idx >= 0) {
+            w.value = idx;
+            syncWidget(w);
+        }
     }
 
     /**

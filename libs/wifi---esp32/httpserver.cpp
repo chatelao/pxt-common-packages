@@ -25,6 +25,7 @@ enum WidgetKind {
     WIDGET_BUTTON = 2,
     WIDGET_SLIDER = 3,
     WIDGET_STATUS = 4,
+    WIDGET_DROPDOWN = 5,
 };
 
 #define MAX_WIDGETS 16
@@ -37,7 +38,7 @@ struct DashboardWidget {
     int32_t minVal;
     int32_t maxVal;
     int32_t value;
-    char text[64];
+    char text[256];
     int32_t order;
     bool pendingValue;
     int32_t pendingClicks;
@@ -407,6 +408,7 @@ input[type=color]{width:56px;height:44px;border:0;background:none;padding:0;curs
 .sw:active{transform:scale(.9)}
 .btn{width:100%;min-height:48px;border:0;border-radius:12px;background:var(--acc);color:#042f2e;font-weight:700;font-size:1rem;cursor:pointer;transition:transform .08s,opacity .1s}
 .btn:active{transform:scale(.97);opacity:.85}
+.sel{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--bd);background:#0f1420;color:var(--tx);padding:8px 12px;font-size:1rem;font-weight:600;cursor:pointer}
 .st{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .empty{text-align:center;color:var(--mut);padding:32px 16px;border:1px dashed var(--bd);border-radius:14px}
 </style>
@@ -433,7 +435,7 @@ function send(id,v,imm){
 function render(d){
   tEl.textContent=d.title||"MakeCode Control";
   document.title=tEl.textContent;
-  const ns=JSON.stringify(d.w.map(x=>[x.id,x.t,x.l,x.min,x.max]));
+  const ns=JSON.stringify(d.w.map(x=>[x.id,x.t,x.l,x.min,x.max,x.t==="d"?x.txt:""]));
   if(ns===sig){sync(d.w);return;}
   sig=ns;g.innerHTML="";
   if(!d.w.length){g.innerHTML='<div class="empty">No controls added yet.</div>';return;}
@@ -459,6 +461,18 @@ function render(d){
       inp.onpointerdown=()=>busy=w.id;inp.onpointerup=()=>{if(busy===w.id)busy=null;};
       inp.oninput=()=>{busy=w.id;val.textContent=inp.value;send(w.id,inp.value,false);};
       inp.onchange=()=>{busy=null;val.textContent=inp.value;send(w.id,inp.value,true);};
+    }else if(w.t==="d"){
+      c.innerHTML='<div class="row"><span class="lbl"></span><span class="val" id="v'+w.id+'"></span></div><select class="sel" id="i'+w.id+'"></select>';
+      c.querySelector(".lbl").textContent=w.l;
+      const sel=c.querySelector("select"),val=c.querySelector(".val");
+      const opts=(w.txt||"").split(",").map(s=>s.trim()).filter(Boolean).map(s=>{const eq=s.indexOf("=");return eq>=0?[s.slice(0,eq).trim()||s.slice(eq+1).trim(),s.slice(eq+1).trim()]:[s,s];});
+      sel._vals=opts.map(o=>o[1]);
+      opts.forEach((o,idx)=>{const op=document.createElement("option");op.value=idx;op.textContent=o[0];sel.appendChild(op);});
+      const idx=Math.max(0,Math.min(opts.length-1,w.v|0));
+      sel.selectedIndex=opts.length?idx:-1;
+      val.textContent=opts[idx]?opts[idx][1]:"";
+      sel.onfocus=()=>busy=w.id;sel.onblur=()=>{if(busy===w.id)busy=null;};
+      sel.onchange=()=>{busy=null;const i=sel.selectedIndex;val.textContent=opts[i]?opts[i][1]:"";send(w.id,i,true);};
     }else if(w.t==="t"){
       c.innerHTML='<div class="st"><span class="lbl"></span><span class="val" id="v'+w.id+'"></span></div>';
       c.querySelector(".lbl").textContent=w.l;c.querySelector(".val").textContent=w.txt||"";
@@ -472,6 +486,7 @@ function sync(ws){
     const vEl=document.getElementById("v"+w.id),iEl=document.getElementById("i"+w.id);
     if(w.t==="c"){const h=hex(w.v||0);if(vEl)vEl.textContent=h;if(iEl)iEl.value=h;}
     else if(w.t==="s"){if(vEl)vEl.textContent=w.v;if(iEl)iEl.value=w.v;}
+    else if(w.t==="d"){if(iEl){iEl.selectedIndex=w.v;if(vEl&&iEl._vals)vEl.textContent=iEl._vals[w.v]||"";}}
     else if(w.t==="t"){if(vEl)vEl.textContent=w.txt||"";}
   }
 }
@@ -563,6 +578,8 @@ esp_err_t dash_state_handler(httpd_req_t *req) {
             t = "b";
         else if (w.kind == WIDGET_SLIDER)
             t = "s";
+        else if (w.kind == WIDGET_DROPDOWN)
+            t = "d";
 
         char buf[64];
         snprintf(buf, sizeof(buf), "{\"id\":%d,\"t\":\"%s\",\"l\":", (int)w.id, t);
@@ -575,6 +592,11 @@ esp_err_t dash_state_handler(httpd_req_t *req) {
         } else if (w.kind == WIDGET_SLIDER) {
             snprintf(buf, sizeof(buf), ",\"min\":%d,\"max\":%d,\"v\":%d}", (int)w.minVal, (int)w.maxVal, (int)w.value);
             json += buf;
+        } else if (w.kind == WIDGET_DROPDOWN) {
+            snprintf(buf, sizeof(buf), ",\"v\":%d,\"txt\":", (int)w.value);
+            json += buf;
+            appendJsonEscaped(json, w.text);
+            json.push_back('}');
         } else if (w.kind == WIDGET_STATUS) {
             json += ",\"txt\":";
             appendJsonEscaped(json, w.text);
@@ -617,7 +639,7 @@ esp_err_t dash_ev_handler(httpd_req_t *req) {
                             w.value = val & 0xffffff;
                             w.pendingValue = true;
                             raised = true;
-                        } else if (w.kind == WIDGET_SLIDER) {
+                        } else if (w.kind == WIDGET_SLIDER || w.kind == WIDGET_DROPDOWN) {
                             if (val < w.minVal) val = w.minVal;
                             if (val > w.maxVal) val = w.maxVal;
                             w.value = val;
