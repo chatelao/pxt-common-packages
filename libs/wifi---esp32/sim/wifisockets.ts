@@ -182,7 +182,7 @@ namespace pxsim._wifi {
 
     export function _allowed() {
         const bid = board()?.runOptions?.boardDefinition?.id
-        return !bid || /esp32|-s2|-c6/.test(bid)
+        return !bid || /esp32|-s2|-c6|xmas-tree-pro/.test(bid)
     }
 
     function getState() {
