@@ -96,15 +96,38 @@ static uint32_t getApIpNetworkOrder() {
     return htonl(0xC0A80401); // 192.168.4.1
 }
 
-static void formatApBaseUrl(char* out, size_t outLen) {
+static void formatApBaseUrl(char* out, size_t outLen, bool useHttps = false) {
     esp_netif_ip_info_t ip_info;
     memset(&ip_info, 0, sizeof(ip_info));
     esp_netif_t* ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    const char* scheme = useHttps ? "https" : "http";
     if (ap && esp_netif_get_ip_info(ap, &ip_info) == ESP_OK && ip_info.ip.addr != 0) {
-        snprintf(out, outLen, "http://" IPSTR "/", IP2STR(&ip_info.ip));
+        snprintf(out, outLen, "%s://" IPSTR "/", scheme, IP2STR(&ip_info.ip));
     } else {
-        snprintf(out, outLen, "http://192.168.4.1/");
+        snprintf(out, outLen, "%s://192.168.4.1/", scheme);
     }
+}
+
+static bool hasActiveMicWidget() {
+    ensureDashMutex();
+    bool found = false;
+    xSemaphoreTake(_dashMutex, portMAX_DELAY);
+    for (int i = 0; i < _widgetCount; ++i) {
+        if (_widgets[i].active && _widgets[i].kind == WIDGET_MIC) {
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(_dashMutex);
+    return found;
+}
+
+static bool shouldEnforceHttps() {
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+    return _serverMode == ServerMode::Dashboard && _httpsServer != NULL && hasActiveMicWidget();
+#else
+    return false;
+#endif
 }
 
 static void captive_dns_task(void* arg) {
@@ -333,12 +356,15 @@ esp_err_t http_404_error_handler(httpd_req_t *req, httpd_err_code_t err)
         return ESP_OK;
     }
     char loc[48];
-    formatApBaseUrl(loc, sizeof(loc));
+    bool useHttps = shouldEnforceHttps();
+    formatApBaseUrl(loc, sizeof(loc), useHttps);
     httpd_resp_set_status(req, "302 Temporary Redirect");
     httpd_resp_set_hdr(req, "Location", loc);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     // iOS CNA requires non-empty content in the response to open the captive portal sheet
-    httpd_resp_send(req, "<!doctype html><html><body><a href='/'>Open Control</a></body></html>", HTTPD_RESP_USE_STRLEN);
+    char body[160];
+    snprintf(body, sizeof(body), "<!doctype html><html><body><a href='%s'>Open Control</a></body></html>", loc);
+    httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -635,6 +661,17 @@ static void appendJsonEscaped(std::string& out, const char* s) {
 }
 
 esp_err_t dash_root_handler(httpd_req_t *req) {
+    if (req->handle == _server && shouldEnforceHttps()) {
+        char loc[48];
+        formatApBaseUrl(loc, sizeof(loc), true);
+        httpd_resp_set_status(req, "302 Temporary Redirect");
+        httpd_resp_set_hdr(req, "Location", loc);
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        char body[160];
+        snprintf(body, sizeof(body), "<!doctype html><html><body><a href='%s'>Open HTTPS Control</a></body></html>", loc);
+        httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_send(req, DASHBOARD_HTML, sizeof(DASHBOARD_HTML) - 1);
@@ -911,7 +948,12 @@ void dashboardStart(String title, bool captivePortal) {
     }
 
 #if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
-    startDashboardHttpsServer();
+    if (hasActiveMicWidget()) {
+        startDashboardHttpsServer();
+    } else if (_httpsServer != NULL) {
+        httpd_ssl_stop(_httpsServer);
+        _httpsServer = NULL;
+    }
 #endif
 
     if (captivePortal) {
@@ -939,6 +981,12 @@ void dashboardClear() {
     memset(_widgets, 0, sizeof(_widgets));
     _widgetCount = 0;
     xSemaphoreGive(_dashMutex);
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+    if (_httpsServer != NULL) {
+        httpd_ssl_stop(_httpsServer);
+        _httpsServer = NULL;
+    }
+#endif
 }
 
 /** Register or update a Web Dashboard widget. */
@@ -972,6 +1020,12 @@ void dashboardUpsertWidget(int id, int kind, String label, int minVal, int maxVa
     }
 
     xSemaphoreGive(_dashMutex);
+
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+    if (kind == WIDGET_MIC && _serverMode == ServerMode::Dashboard) {
+        startDashboardHttpsServer();
+    }
+#endif
 }
 
 /** Pop the next queued (widgetId, value) event from the Web Dashboard as an 8-byte buffer, or empty buffer if none. */
