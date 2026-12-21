@@ -2,6 +2,9 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include <esp_http_server.h>
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+#include <esp_https_server.h>
+#endif
 #include <mdns.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -48,6 +51,9 @@ struct DashboardWidget {
 };
 
 static httpd_handle_t _server = NULL;
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+static httpd_handle_t _httpsServer = NULL;
+#endif
 static ServerMode _serverMode = ServerMode::None;
 static const char* _lastApBuffer = NULL;
 static bool _mdnsInitialized = false;
@@ -238,6 +244,12 @@ static void stopCaptiveDns() {
 
 static void stopActiveServer() {
     stopCaptiveDns();
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+    if (_httpsServer != NULL) {
+        httpd_ssl_stop(_httpsServer);
+        _httpsServer = NULL;
+    }
+#endif
     if (_server != NULL) {
         httpd_stop(_server);
         _server = NULL;
@@ -454,8 +466,13 @@ function micStopAll(keep){for(const id of Object.keys(mics))if(!keep[id])micStop
 async function micToggle(id){
   if(mics[id]){micStop(id);return;}
   const note=document.getElementById("mn"+id);if(note)note.textContent="";
-  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    if(note)note.textContent="Microphone API unavailable (requires HTTPS or localhost origin).";
+  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    if(location.protocol==="http:"){
+      const url="https://"+location.host+location.pathname;
+      if(note)note.innerHTML='Android/Chrome requires HTTPS for microphone access. <a href="'+url+'" style="color:#5eead4;text-decoration:underline">Open HTTPS</a> and accept the local certificate warning once (or whitelist this origin in chrome://flags/#unsafely-treat-insecure-origin-as-secure).';
+    }else if(note){
+      note.textContent="Microphone API unavailable in this browser.";
+    }
     return;
   }
   try{
@@ -550,9 +567,11 @@ function render(d){
       sel.onfocus=()=>busy=w.id;sel.onblur=()=>{if(busy===w.id)busy=null;};
       sel.onchange=()=>{busy=null;const i=sel.selectedIndex;val.textContent=opts[i]?opts[i][1]:"";send(w.id,i,true);};
     }else if(w.t==="m"){
-      c.innerHTML='<div class="row"><span class="lbl"></span><span class="val" id="v'+w.id+'">'+(mics[w.id]?"Live":"Off")+'</span></div><button type="button" class="btn mic-btn'+(mics[w.id]?" on":"")+'" id="mb'+w.id+'">'+(mics[w.id]?"Stop Microphone":"Enable Microphone")+'</button><div class="mic-bars"></div><div class="mic-note" id="mn'+w.id+'"></div>';
+      const needHttps=!window.isSecureContext&&location.protocol==="http:";
+      c.innerHTML='<div class="row"><span class="lbl"></span><span class="val" id="v'+w.id+'">'+(mics[w.id]?"Live":(needHttps?"HTTP":"Off"))+'</span></div><button type="button" class="btn mic-btn'+(mics[w.id]?" on":"")+'" id="mb'+w.id+'">'+(mics[w.id]?"Stop Microphone":(needHttps?"Open HTTPS (for Microphone)":"Enable Microphone"))+'</button><div class="mic-bars"></div><div class="mic-note" id="mn'+w.id+'"></div>';
       c.querySelector(".lbl").textContent=w.l;
-      c.querySelector("button").onclick=()=>micToggle(w.id);
+      c.querySelector("button").onclick=needHttps?()=>{location.href="https://"+location.host+location.pathname;}:()=>micToggle(w.id);
+      if(needHttps)c.querySelector(".mic-note").textContent="Chrome/Android requires HTTPS for microphone access. Accept the local certificate warning once after tapping above.";
       const bars=c.querySelector(".mic-bars");
       for(let i=0;i<6;i++){
         const col=document.createElement("div");col.className="mic-col";
@@ -805,6 +824,58 @@ httpd_uri_t dash_ev_get = {
     .user_ctx = NULL
 };
 
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+// Self-signed ECDSA P-256 cert/key valid for IP:192.168.4.1, DNS:makecode.local, DNS:localhost
+static const unsigned char DASH_CERT_PEM[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIByjCCAXGgAwIBAgIUCpFLRypcc6L4d14reAOpJs3wFTIwCgYIKoZIzj0EAwIw\n"
+    "FjEUMBIGA1UEAwwLMTkyLjE2OC40LjEwHhcNMjYxMjIxMjAwODE1WhcNMzYxMjE4\n"
+    "MjAwODE1WjAWMRQwEgYDVQQDDAsxOTIuMTY4LjQuMTBZMBMGByqGSM49AgEGCCqG\n"
+    "SM49AwEHA0IABDpZOZfsqO4eDsXsKg+prEp2f/jj3ZLkJXTlxh6Wp0OryxPIF+OU\n"
+    "ltEgJjPQMa026MrKNHwkVfBc979jWzvBqqCjgZwwgZkwHQYDVR0OBBYEFO+IDXrs\n"
+    "8CKnHOd2SOwcorPhbFktMB8GA1UdIwQYMBaAFO+IDXrs8CKnHOd2SOwcorPhbFkt\n"
+    "MCoGA1UdEQQjMCGHBMCoBAGCDm1ha2Vjb2RlLmxvY2Fsgglsb2NhbGhvc3QwCQYD\n"
+    "VR0TBAIwADALBgNVHQ8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZI\n"
+    "zj0EAwIDRwAwRAIgQt7tSrXqW3LY8q8i3e+Eg9pS70DADlAQvcunA8s90oICIDtl\n"
+    "fXRx/DYDKT9s5l6ILWraVT3kB035UY32+/P6UXCd\n"
+    "-----END CERTIFICATE-----\n";
+
+static const unsigned char DASH_KEY_PEM[] =
+    "-----BEGIN EC PRIVATE KEY-----\n"
+    "MHcCAQEEIArlIkwNTv7JGOLUb2QVq9dSiYDgF4vPDekJewEU3r0IoAoGCCqGSM49\n"
+    "AwEHoUQDQgAEOlk5l+yo7h4OxewqD6msSnZ/+OPdkuQldOXGHpanQ6vLE8gX45SW\n"
+    "0SAmM9AxrTboyso0fCRV8Fz3v2NbO8GqoA==\n"
+    "-----END EC PRIVATE KEY-----\n";
+
+static void startDashboardHttpsServer() {
+    if (_httpsServer != NULL)
+        return;
+    httpd_ssl_config_t ssl_cfg = HTTPD_SSL_CONFIG_DEFAULT();
+    ssl_cfg.servercert = DASH_CERT_PEM;
+    ssl_cfg.servercert_len = sizeof(DASH_CERT_PEM);
+    ssl_cfg.prvtkey_pem = DASH_KEY_PEM;
+    ssl_cfg.prvtkey_len = sizeof(DASH_KEY_PEM);
+    ssl_cfg.httpd.lru_purge_enable = true;
+    ssl_cfg.httpd.max_open_sockets = 3;
+    ssl_cfg.httpd.ctrl_port = 32769;
+
+    httpd_handle_t server = NULL;
+    esp_err_t err = httpd_ssl_start(&server, &ssl_cfg);
+    if (err != ESP_OK) {
+        LOG("failed to start dashboard HTTPS server: %d", (int)err);
+        return;
+    }
+
+    httpd_register_uri_handler(server, &dash_root_get);
+    httpd_register_uri_handler(server, &dash_state_get);
+    httpd_register_uri_handler(server, &dash_ev_get);
+    httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, http_404_error_handler);
+
+    _httpsServer = server;
+    LOG("dashboard HTTPS server started on :443");
+}
+#endif
+
 /** Start the embedded Web Dashboard server. */
 //%
 void dashboardStart(String title, bool captivePortal) {
@@ -838,6 +909,10 @@ void dashboardStart(String title, bool captivePortal) {
         initMdnsOnce("makecode");
         LOG("dashboard HTTP server started");
     }
+
+#if defined(CONFIG_ESP_HTTPS_SERVER_ENABLE) && CONFIG_ESP_HTTPS_SERVER_ENABLE
+    startDashboardHttpsServer();
+#endif
 
     if (captivePortal) {
         startCaptiveDns();
