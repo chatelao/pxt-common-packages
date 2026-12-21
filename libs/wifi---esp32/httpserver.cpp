@@ -26,6 +26,7 @@ enum WidgetKind {
     WIDGET_SLIDER = 3,
     WIDGET_STATUS = 4,
     WIDGET_DROPDOWN = 5,
+    WIDGET_MIC = 6,
 };
 
 #define MAX_WIDGETS 16
@@ -42,6 +43,8 @@ struct DashboardWidget {
     int32_t order;
     bool pendingValue;
     int32_t pendingClicks;
+    uint8_t micLevels[6];
+    uint8_t micDirtyMask;
 };
 
 static httpd_handle_t _server = NULL;
@@ -410,6 +413,13 @@ input[type=color]{width:56px;height:44px;border:0;background:none;padding:0;curs
 .btn:active{transform:scale(.97);opacity:.85}
 .sel{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--bd);background:#0f1420;color:var(--tx);padding:8px 12px;font-size:1rem;font-weight:600;cursor:pointer}
 .st{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mic-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-top:10px;align-items:end;height:68px}
+.mic-col{display:flex;flex-direction:column;align-items:center;height:100%;gap:3px}
+.mic-track{flex:1;width:100%;background:#0f1420;border:1px solid var(--bd);border-radius:6px;display:flex;align-items:flex-end;overflow:hidden}
+.mic-fill{width:100%;height:0%;background:linear-gradient(to top,#14b8a6,#22c55e 65%,#f59e0b 90%,#ef4444);transition:height .06s linear}
+.mic-lbl{font-size:.65rem;color:var(--mut);white-space:nowrap}
+.mic-btn.on{background:#ef4444;color:#fff}
+.mic-note{margin-top:6px;font-size:.78rem;color:#fca5a5}
 .empty{text-align:center;color:var(--mut);padding:32px 16px;border:1px dashed var(--bd);border-radius:14px}
 </style>
 </head>
@@ -423,10 +433,74 @@ input[type=color]{width:56px;height:44px;border:0;background:none;padding:0;curs
 </div>
 <script>
 const SW=["#ff2424","#ffd9a0","#ffb300","#22c55e","#06b6d4","#3b82f6","#a855f7","#000000"];
+const MIC_LBL=["Vol","Sub","Bass","Mid","Pres","Bril"];
+const MIC_RNG=[[20,60],[60,250],[250,2000],[2000,6000],[6000,20000]];
 const g=document.getElementById("grid"),tEl=document.getElementById("title"),cEl=document.getElementById("conn");
-let sig="",busy=null,timers={};
+let sig="",busy=null,timers={},mics={};
 const hex=n=>"#"+((n>>>0)&0xffffff).toString(16).padStart(6,"0");
 const num=h=>parseInt(h.slice(1),16)&0xffffff;
+function micStop(id){
+  const m=mics[id];if(!m)return;
+  if(m.t)clearInterval(m.t);
+  if(m.s)m.s.getTracks().forEach(tr=>tr.stop());
+  if(m.c&&m.c.close)m.c.close().catch(()=>{});
+  delete mics[id];
+  const btn=document.getElementById("mb"+id);
+  if(btn){btn.className="btn mic-btn";btn.textContent="Enable Microphone";}
+  const st=document.getElementById("v"+id);if(st)st.textContent="Off";
+  for(let i=0;i<6;i++){const f=document.getElementById("mf"+id+"_"+i);if(f)f.style.height="0%";}
+}
+function micStopAll(keep){for(const id of Object.keys(mics))if(!keep[id])micStop(id);}
+async function micToggle(id){
+  if(mics[id]){micStop(id);return;}
+  const note=document.getElementById("mn"+id);if(note)note.textContent="";
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    if(note)note.textContent="Microphone API unavailable (requires HTTPS or localhost origin).";
+    return;
+  }
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const AC=window.AudioContext||window.webkitAudioContext;
+    const ctx=new AC();
+    if(ctx.state==="suspended")await ctx.resume();
+    const src=ctx.createMediaStreamSource(stream);
+    const an=ctx.createAnalyser();
+    an.fftSize=2048;an.smoothingTimeConstant=0.6;
+    src.connect(an);
+    const td=new Uint8Array(an.fftSize),fd=new Uint8Array(an.frequencyBinCount);
+    const btn=document.getElementById("mb"+id);
+    if(btn){btn.className="btn mic-btn on";btn.textContent="Stop Microphone";}
+    const st=document.getElementById("v"+id);if(st)st.textContent="Live";
+    const m={s:stream,c:ctx,t:0,inflight:false};
+    m.t=setInterval(()=>{
+      an.getByteTimeDomainData(td);
+      let sq=0;for(let i=0;i<td.length;i++){const x=(td[i]-128)/128;sq+=x*x;}
+      const vol=Math.min(255,Math.round(Math.sqrt(sq/td.length)*510));
+      an.getByteFrequencyData(fd);
+      const binHz=ctx.sampleRate/an.fftSize;
+      const vals=[vol];
+      for(let b=0;b<5;b++){
+        const lo=Math.max(1,Math.floor(MIC_RNG[b][0]/binHz));
+        const hi=Math.min(fd.length-1,Math.ceil(MIC_RNG[b][1]/binHz));
+        let sum=0,pk=0,cnt=0;
+        for(let i=lo;i<=hi;i++){const v=fd[i];sum+=v;if(v>pk)pk=v;cnt++;}
+        const avg=cnt?sum/cnt:0;
+        vals.push(Math.min(255,Math.round(avg*0.7+pk*0.3)));
+      }
+      for(let i=0;i<6;i++){
+        const f=document.getElementById("mf"+id+"_"+i);
+        if(f)f.style.height=Math.round(vals[i]*100/255)+"%";
+      }
+      if(!m.inflight){
+        m.inflight=true;
+        fetch("/ev?id="+id+"&m="+vals.join(",")).catch(()=>{}).finally(()=>{m.inflight=false;});
+      }
+    },100);
+    mics[id]=m;
+  }catch(e){
+    if(note)note.textContent="Microphone permission denied.";
+  }
+}
 function send(id,v,imm){
   if(imm){clearTimeout(timers[id]);delete timers[id];fetch("/ev?id="+id+"&v="+v).catch(()=>{});return;}
   if(timers[id])clearTimeout(timers[id]);
@@ -437,6 +511,8 @@ function render(d){
   document.title=tEl.textContent;
   const ns=JSON.stringify(d.w.map(x=>[x.id,x.t,x.l,x.min,x.max,x.t==="d"?x.txt:""]));
   if(ns===sig){sync(d.w);return;}
+  const keep={};for(const x of d.w)if(x.t==="m")keep[x.id]=1;
+  micStopAll(keep);
   sig=ns;g.innerHTML="";
   if(!d.w.length){g.innerHTML='<div class="empty">No controls added yet.</div>';return;}
   for(const w of d.w){
@@ -473,6 +549,16 @@ function render(d){
       val.textContent=opts[idx]?opts[idx][1]:"";
       sel.onfocus=()=>busy=w.id;sel.onblur=()=>{if(busy===w.id)busy=null;};
       sel.onchange=()=>{busy=null;const i=sel.selectedIndex;val.textContent=opts[i]?opts[i][1]:"";send(w.id,i,true);};
+    }else if(w.t==="m"){
+      c.innerHTML='<div class="row"><span class="lbl"></span><span class="val" id="v'+w.id+'">'+(mics[w.id]?"Live":"Off")+'</span></div><button type="button" class="btn mic-btn'+(mics[w.id]?" on":"")+'" id="mb'+w.id+'">'+(mics[w.id]?"Stop Microphone":"Enable Microphone")+'</button><div class="mic-bars"></div><div class="mic-note" id="mn'+w.id+'"></div>';
+      c.querySelector(".lbl").textContent=w.l;
+      c.querySelector("button").onclick=()=>micToggle(w.id);
+      const bars=c.querySelector(".mic-bars");
+      for(let i=0;i<6;i++){
+        const col=document.createElement("div");col.className="mic-col";
+        col.innerHTML='<div class="mic-track"><div class="mic-fill" id="mf'+w.id+"_"+i+'"></div></div><span class="mic-lbl">'+MIC_LBL[i]+'</span>';
+        bars.appendChild(col);
+      }
     }else if(w.t==="t"){
       c.innerHTML='<div class="st"><span class="lbl"></span><span class="val" id="v'+w.id+'"></span></div>';
       c.querySelector(".lbl").textContent=w.l;c.querySelector(".val").textContent=w.txt||"";
@@ -580,6 +666,8 @@ esp_err_t dash_state_handler(httpd_req_t *req) {
             t = "s";
         else if (w.kind == WIDGET_DROPDOWN)
             t = "d";
+        else if (w.kind == WIDGET_MIC)
+            t = "m";
 
         char buf[64];
         snprintf(buf, sizeof(buf), "{\"id\":%d,\"t\":\"%s\",\"l\":", (int)w.id, t);
@@ -591,6 +679,9 @@ esp_err_t dash_state_handler(httpd_req_t *req) {
             json += buf;
         } else if (w.kind == WIDGET_SLIDER) {
             snprintf(buf, sizeof(buf), ",\"min\":%d,\"max\":%d,\"v\":%d}", (int)w.minVal, (int)w.maxVal, (int)w.value);
+            json += buf;
+        } else if (w.kind == WIDGET_MIC) {
+            snprintf(buf, sizeof(buf), ",\"v\":%d}", (int)w.value);
             json += buf;
         } else if (w.kind == WIDGET_DROPDOWN) {
             snprintf(buf, sizeof(buf), ",\"v\":%d,\"txt\":", (int)w.value);
@@ -621,44 +712,71 @@ esp_err_t dash_ev_handler(httpd_req_t *req) {
         if (httpd_req_get_url_query_str(req, buf, bufLen) == ESP_OK) {
             char idStr[16];
             char valStr[24];
-            if (httpd_query_key_value(buf, "id", idStr, sizeof(idStr)) == ESP_OK &&
-                httpd_query_key_value(buf, "v", valStr, sizeof(valStr)) == ESP_OK) {
+            char micStr[48];
+            if (httpd_query_key_value(buf, "id", idStr, sizeof(idStr)) == ESP_OK) {
                 int32_t id = atoi(idStr);
-                int32_t val = atoi(valStr);
-                bool raised = false;
+                bool hasMic = (httpd_query_key_value(buf, "m", micStr, sizeof(micStr)) == ESP_OK);
+                bool hasVal = (!hasMic && httpd_query_key_value(buf, "v", valStr, sizeof(valStr)) == ESP_OK);
+                if (hasMic || hasVal) {
+                    int32_t val = hasVal ? atoi(valStr) : 0;
+                    bool raised = false;
 
-                ensureDashMutex();
-                xSemaphoreTake(_dashMutex, portMAX_DELAY);
-                for (int i = 0; i < _widgetCount; ++i) {
-                    DashboardWidget& w = _widgets[i];
-                    if (w.active && w.id == id) {
-                        if (w.kind == WIDGET_BUTTON) {
-                            w.pendingClicks++;
-                            raised = true;
-                        } else if (w.kind == WIDGET_COLOR) {
-                            w.value = val & 0xffffff;
-                            w.pendingValue = true;
-                            raised = true;
-                        } else if (w.kind == WIDGET_SLIDER || w.kind == WIDGET_DROPDOWN) {
-                            if (val < w.minVal) val = w.minVal;
-                            if (val > w.maxVal) val = w.maxVal;
-                            w.value = val;
-                            w.pendingValue = true;
-                            raised = true;
+                    ensureDashMutex();
+                    xSemaphoreTake(_dashMutex, portMAX_DELAY);
+                    for (int i = 0; i < _widgetCount; ++i) {
+                        DashboardWidget& w = _widgets[i];
+                        if (w.active && w.id == id) {
+                            if (w.kind == WIDGET_BUTTON && hasVal) {
+                                w.pendingClicks++;
+                                raised = true;
+                            } else if (w.kind == WIDGET_COLOR && hasVal) {
+                                w.value = val & 0xffffff;
+                                w.pendingValue = true;
+                                raised = true;
+                            } else if ((w.kind == WIDGET_SLIDER || w.kind == WIDGET_DROPDOWN) && hasVal) {
+                                if (val < w.minVal) val = w.minVal;
+                                if (val > w.maxVal) val = w.maxVal;
+                                w.value = val;
+                                w.pendingValue = true;
+                                raised = true;
+                            } else if (w.kind == WIDGET_MIC) {
+                                if (hasMic) {
+                                    const char* p = micStr;
+                                    for (int b = 0; b < 6 && *p; ++b) {
+                                        int lv = atoi(p);
+                                        if (lv < 0) lv = 0;
+                                        if (lv > 255) lv = 255;
+                                        w.micLevels[b] = (uint8_t)lv;
+                                        w.micDirtyMask |= (uint8_t)(1u << b);
+                                        const char* comma = strchr(p, ',');
+                                        if (!comma) break;
+                                        p = comma + 1;
+                                    }
+                                    raised = (w.micDirtyMask != 0);
+                                } else {
+                                    int b = (val >> 8) & 0x07;
+                                    int lv = val & 0xff;
+                                    if (b >= 0 && b < 6) {
+                                        w.micLevels[b] = (uint8_t)lv;
+                                        w.micDirtyMask |= (uint8_t)(1u << b);
+                                        raised = true;
+                                    }
+                                }
+                            }
+                            break;
                         }
-                        break;
                     }
-                }
-                xSemaphoreGive(_dashMutex);
+                    xSemaphoreGive(_dashMutex);
 
-                if (raised) {
-                    pxt::raiseEvent(_wifi::eventID(), (int)_wifi::WifiEvent::DashboardUpdated);
-                }
+                    if (raised) {
+                        pxt::raiseEvent(_wifi::eventID(), (int)_wifi::WifiEvent::DashboardUpdated);
+                    }
 
-                httpd_resp_set_status(req, "204 No Content");
-                httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-                httpd_resp_send(req, "", 0);
-                return ESP_OK;
+                    httpd_resp_set_status(req, "204 No Content");
+                    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+                    httpd_resp_send(req, "", 0);
+                    return ESP_OK;
+                }
             }
         }
     }
@@ -806,6 +924,19 @@ Buffer dashboardNextEvent() {
             pair[1] = w.value;
             found = true;
             break;
+        }
+        if (w.kind == WIDGET_MIC && w.micDirtyMask != 0) {
+            for (int b = 0; b < 6; ++b) {
+                if (w.micDirtyMask & (uint8_t)(1u << b)) {
+                    w.micDirtyMask &= (uint8_t)~(1u << b);
+                    pair[0] = w.id;
+                    pair[1] = (b << 8) | (int32_t)w.micLevels[b];
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+                break;
         }
     }
     xSemaphoreGive(_dashMutex);

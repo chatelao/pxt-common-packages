@@ -4,12 +4,28 @@
 //% color="#00897B" icon="\uf1de" weight=45
 //% groups='["Setup", "Controls", "Values"]'
 namespace web {
+    export enum AudioBand {
+        //% block="total volume"
+        Volume = 0,
+        //% block="sub-bass (20-60 Hz)"
+        SubBass = 1,
+        //% block="bass (60-250 Hz)"
+        Bass = 2,
+        //% block="midrange (250-2000 Hz)"
+        Midrange = 3,
+        //% block="presence (2-6 kHz)"
+        Presence = 4,
+        //% block="brilliance (6-20 kHz)"
+        Brilliance = 5,
+    }
+
     const enum WidgetKind {
         Color = 1,
         Button = 2,
         Slider = 3,
         Status = 4,
         Dropdown = 5,
+        Microphone = 6,
     }
 
     interface WidgetEntry {
@@ -23,6 +39,8 @@ namespace web {
         order: number;
         optionLabels?: string[];
         optionValues?: string[];
+        micLevels?: number[];
+        onMic?: ((level: number) => void)[];
         onNumber?: (v: number) => void;
         onClick?: () => void;
         onDropdown?: (value: string) => void;
@@ -69,6 +87,17 @@ namespace web {
                     w.value = clamped;
                     if (w.onDropdown)
                         w.onDropdown(vals[clamped] || "");
+                } else if (w.kind == WidgetKind.Microphone) {
+                    const band = (val >> 8) & 0x07;
+                    const level = val & 0xff;
+                    if (band >= 0 && band < 6) {
+                        if (!w.micLevels)
+                            w.micLevels = [0, 0, 0, 0, 0, 0];
+                        w.micLevels[band] = level;
+                        const cb = w.onMic ? w.onMic[band] : undefined;
+                        if (cb)
+                            cb(level);
+                    }
                 } else {
                     w.value = val;
                     if (w.onNumber)
@@ -94,11 +123,18 @@ namespace web {
         return UNORDERED;
     }
 
-    function findOrCreate(kind: WidgetKind, label: string): WidgetEntry {
+    function findByKindAndLabel(kind: WidgetKind, label: string): WidgetEntry {
         for (let i = 0; i < _widgets.length; i++) {
             if (_widgets[i].label === label && _widgets[i].kind === kind)
                 return _widgets[i];
         }
+        return undefined;
+    }
+
+    function findOrCreate(kind: WidgetKind, label: string): WidgetEntry {
+        const existing = findByKindAndLabel(kind, label);
+        if (existing)
+            return existing;
         const entry: WidgetEntry = {
             id: _nextId++,
             kind,
@@ -304,6 +340,34 @@ namespace web {
     }
 
     /**
+     * Add a Microphone analyzer to the webpage and run code when the selected volume or frequency band updates (0-255).
+     * Browser microphone permission is only requested when the user enables the microphone on the webpage.
+     */
+    //% blockId=web_on_audio_band_changed
+    //% block="on web microphone $label $band changed"
+    //% draggableParameters="reporter"
+    //% label.defl="Microphone" band.defl=web.AudioBand.Volume
+    //% group="Controls" weight=72
+    export function onAudioBandChanged(
+        label: string,
+        band: AudioBand,
+        handler: (level: number) => void
+    ): void {
+        ensureListener();
+        const w = findOrCreate(WidgetKind.Microphone, label);
+        if (!w.micLevels)
+            w.micLevels = [0, 0, 0, 0, 0, 0];
+        if (!w.onMic)
+            w.onMic = [];
+        const b = Math.max(0, Math.min(5, band | 0));
+        w.onMic[b] = handler;
+        w.minVal = 0;
+        w.maxVal = 255;
+        w.value = (w.value | (1 << b));
+        syncWidget(w);
+    }
+
+    /**
      * Get the current 24-bit color (0xRRGGBB) of a web color picker.
      */
     //% blockId=web_get_color block="web color $label"
@@ -375,6 +439,21 @@ namespace web {
             w.value = idx;
             syncWidget(w);
         }
+    }
+
+    /**
+     * Get the latest level (0-255) for a web microphone total volume or frequency band.
+     * Requires a matching "on web microphone ... changed" event block to activate the microphone.
+     */
+    //% blockId=web_get_audio_level block="web microphone $label $band"
+    //% label.defl="Microphone" band.defl=web.AudioBand.Volume
+    //% group="Values" weight=50
+    export function audioLevel(label: string, band: AudioBand): number {
+        const w = findByKindAndLabel(WidgetKind.Microphone, label);
+        if (!w || !w.micLevels)
+            return 0;
+        const b = Math.max(0, Math.min(5, band | 0));
+        return w.micLevels[b] | 0;
     }
 
     /**

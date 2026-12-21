@@ -156,6 +156,12 @@ namespace pxsim {
         order: number;
     }
 
+    export interface SimMicHandle {
+        stream: MediaStream;
+        ctx: AudioContext;
+        timer: any;
+    }
+
     export class WifiSocketState {
         sockets: WifiSocket[] = [null];
         dashActive: boolean = false;
@@ -165,6 +171,7 @@ namespace pxsim {
         dashEvents: [number, number][] = [];
         dashBusyId: number = -1;
         dashSig: string = "";
+        dashMics: { [id: number]: SimMicHandle } = {};
     }
 }
 
@@ -437,6 +444,13 @@ namespace pxsim._wifi {
 #${DASH_PANEL_ID} .swd-btn:active{opacity:.85}
 #${DASH_PANEL_ID} .swd-sel{width:100%;min-height:28px;border-radius:7px;border:1px solid #2d3752;background:#0f1420;color:#f1f5f9;padding:3px 7px;font-size:11.5px;font-weight:600;cursor:pointer}
 #${DASH_PANEL_ID} .swd-st{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#${DASH_PANEL_ID} .swd-mic-bars{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:6px;align-items:end;height:44px}
+#${DASH_PANEL_ID} .swd-mic-col{display:flex;flex-direction:column;align-items:center;height:100%;gap:2px}
+#${DASH_PANEL_ID} .swd-mic-track{flex:1;width:100%;background:#0f1420;border:1px solid #2d3752;border-radius:4px;display:flex;align-items:flex-end;overflow:hidden}
+#${DASH_PANEL_ID} .swd-mic-fill{width:100%;height:0%;background:linear-gradient(to top,#14b8a6,#22c55e 65%,#f59e0b 90%,#ef4444);transition:height .05s linear}
+#${DASH_PANEL_ID} .swd-mic-lbl{font-size:9px;color:#94a3b8;white-space:nowrap}
+#${DASH_PANEL_ID} .swd-mic-btn.on{background:#ef4444;color:#fff}
+#${DASH_PANEL_ID} .swd-mic-note{margin-top:4px;font-size:10px;color:#fca5a5}
 #${DASH_PANEL_ID} .swd-empty{text-align:center;color:#94a3b8;padding:10px;border:1px dashed #2d3752;border-radius:8px;font-size:11px}
 `;
         document.head.appendChild(st);
@@ -445,6 +459,114 @@ namespace pxsim._wifi {
     function dashPushEvent(state: WifiSocketState, id: number, val: number): void {
         state.dashEvents.push([id | 0, val | 0]);
         _raiseEvent(WifiEvent.DashboardUpdated);
+    }
+
+    const DASH_MIC_LABELS = ["Vol", "Sub", "Bass", "Mid", "Pres", "Bril"];
+    const DASH_MIC_RANGES: [number, number][] = [[20, 60], [60, 250], [250, 2000], [2000, 6000], [6000, 20000]];
+
+    function dashMicStop(state: WifiSocketState, id: number): void {
+        const m = state.dashMics[id];
+        if (!m) return;
+        if (m.timer) clearInterval(m.timer);
+        if (m.stream) {
+            const tracks = m.stream.getTracks();
+            for (let i = 0; i < tracks.length; i++) tracks[i].stop();
+        }
+        if (m.ctx && m.ctx.close) {
+            try { m.ctx.close(); } catch { }
+        }
+        delete state.dashMics[id];
+        if (typeof document !== "undefined") {
+            const btn = document.getElementById("swd-mb-" + id);
+            if (btn) {
+                btn.className = "swd-btn swd-mic-btn";
+                btn.textContent = "Enable Microphone";
+            }
+            const st = document.getElementById("swd-v-" + id);
+            if (st) st.textContent = "Off";
+            for (let i = 0; i < 6; i++) {
+                const f = document.getElementById("swd-mf-" + id + "-" + i);
+                if (f) f.style.height = "0%";
+            }
+        }
+    }
+
+    function dashMicStopAll(state: WifiSocketState, keep?: { [id: number]: boolean }): void {
+        const keys = Object.keys(state.dashMics);
+        for (let i = 0; i < keys.length; i++) {
+            const id = parseInt(keys[i], 10);
+            if (!keep || !keep[id]) dashMicStop(state, id);
+        }
+    }
+
+    async function dashMicToggle(state: WifiSocketState, id: number): Promise<void> {
+        if (state.dashMics[id]) {
+            dashMicStop(state, id);
+            return;
+        }
+        const note = typeof document !== "undefined" ? document.getElementById("swd-mn-" + id) : null;
+        if (note) note.textContent = "";
+        const nav = (typeof navigator !== "undefined" ? navigator : null) as any;
+        if (!nav || !nav.mediaDevices || !nav.mediaDevices.getUserMedia) {
+            if (note) note.textContent = "Microphone API unavailable (requires HTTPS or localhost).";
+            return;
+        }
+        try {
+            const stream: MediaStream = await nav.mediaDevices.getUserMedia({ audio: true });
+            const w = window as any;
+            const AC = w.AudioContext || w.webkitAudioContext;
+            const ctx: AudioContext = new AC();
+            if (ctx.state === "suspended") await ctx.resume();
+            const src = ctx.createMediaStreamSource(stream);
+            const an = ctx.createAnalyser();
+            an.fftSize = 2048;
+            an.smoothingTimeConstant = 0.6;
+            src.connect(an);
+            const td = new Uint8Array(an.fftSize);
+            const fd = new Uint8Array(an.frequencyBinCount);
+            const btn = document.getElementById("swd-mb-" + id);
+            if (btn) {
+                btn.className = "swd-btn swd-mic-btn on";
+                btn.textContent = "Stop Microphone";
+            }
+            const st = document.getElementById("swd-v-" + id);
+            if (st) st.textContent = "Live";
+            const timer = setInterval(() => {
+                an.getByteTimeDomainData(td);
+                let sq = 0;
+                for (let i = 0; i < td.length; i++) {
+                    const x = (td[i] - 128) / 128;
+                    sq += x * x;
+                }
+                const vol = Math.min(255, Math.round(Math.sqrt(sq / td.length) * 510));
+                an.getByteFrequencyData(fd);
+                const binHz = ctx.sampleRate / an.fftSize;
+                const vals = [vol];
+                for (let b = 0; b < 5; b++) {
+                    const lo = Math.max(1, Math.floor(DASH_MIC_RANGES[b][0] / binHz));
+                    const hi = Math.min(fd.length - 1, Math.ceil(DASH_MIC_RANGES[b][1] / binHz));
+                    let sum = 0;
+                    let pk = 0;
+                    let cnt = 0;
+                    for (let i = lo; i <= hi; i++) {
+                        const v = fd[i];
+                        sum += v;
+                        if (v > pk) pk = v;
+                        cnt++;
+                    }
+                    const avg = cnt ? sum / cnt : 0;
+                    vals.push(Math.min(255, Math.round(avg * 0.7 + pk * 0.3)));
+                }
+                for (let i = 0; i < 6; i++) {
+                    const f = document.getElementById("swd-mf-" + id + "-" + i);
+                    if (f) f.style.height = Math.round((vals[i] * 100) / 255) + "%";
+                    dashPushEvent(state, id, (i << 8) | (vals[i] & 0xff));
+                }
+            }, 50);
+            state.dashMics[id] = { stream, ctx, timer };
+        } catch {
+            if (note) note.textContent = "Microphone permission denied.";
+        }
     }
 
     function dashSortedWidgets(state: WifiSocketState): SimDashboardWidget[] {
@@ -458,6 +580,7 @@ namespace pxsim._wifi {
         if (typeof document === "undefined" || !document.body)
             return;
         if (!state.dashActive) {
+            dashMicStopAll(state);
             const existing = document.getElementById(DASH_PANEL_ID);
             if (existing) existing.remove();
             document.body.style.display = "";
@@ -493,6 +616,11 @@ namespace pxsim._wifi {
             dashSync(state, sorted);
             return;
         }
+        const keepMics: { [id: number]: boolean } = {};
+        for (let i = 0; i < sorted.length; i++) {
+            if (sorted[i].kind === 6) keepMics[sorted[i].id] = true;
+        }
+        dashMicStopAll(state, keepMics);
         state.dashSig = sig;
         panel.innerHTML = "";
 
@@ -661,6 +789,53 @@ namespace pxsim._wifi {
                     dashPushEvent(state, w.id, i);
                 };
                 card.appendChild(sel);
+            } else if (w.kind === 6) {
+                const isOn = !!state.dashMics[w.id];
+                const row = document.createElement("div");
+                row.className = "swd-row";
+                const lbl = document.createElement("span");
+                lbl.className = "swd-lbl";
+                lbl.textContent = w.label;
+                const valEl = document.createElement("span");
+                valEl.className = "swd-val";
+                valEl.id = "swd-v-" + w.id;
+                valEl.textContent = isOn ? "Live" : "Off";
+                row.appendChild(lbl);
+                row.appendChild(valEl);
+                card.appendChild(row);
+
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "swd-btn swd-mic-btn" + (isOn ? " on" : "");
+                btn.id = "swd-mb-" + w.id;
+                btn.textContent = isOn ? "Stop Microphone" : "Enable Microphone";
+                btn.onclick = () => { dashMicToggle(state, w.id); };
+                card.appendChild(btn);
+
+                const bars = document.createElement("div");
+                bars.className = "swd-mic-bars";
+                for (let i = 0; i < 6; i++) {
+                    const col = document.createElement("div");
+                    col.className = "swd-mic-col";
+                    const tr = document.createElement("div");
+                    tr.className = "swd-mic-track";
+                    const fill = document.createElement("div");
+                    fill.className = "swd-mic-fill";
+                    fill.id = "swd-mf-" + w.id + "-" + i;
+                    tr.appendChild(fill);
+                    const bl = document.createElement("span");
+                    bl.className = "swd-mic-lbl";
+                    bl.textContent = DASH_MIC_LABELS[i];
+                    col.appendChild(tr);
+                    col.appendChild(bl);
+                    bars.appendChild(col);
+                }
+                card.appendChild(bars);
+
+                const note = document.createElement("div");
+                note.className = "swd-mic-note";
+                note.id = "swd-mn-" + w.id;
+                card.appendChild(note);
             } else {
                 const st = document.createElement("div");
                 st.className = "swd-st";
@@ -718,6 +893,7 @@ namespace pxsim._wifi {
 
     export function dashboardClear(): void {
         const state = getState();
+        dashMicStopAll(state);
         state.dashWidgets = [];
         state.dashEvents = [];
         state.dashSig = "";
