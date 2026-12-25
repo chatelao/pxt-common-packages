@@ -1,0 +1,13 @@
+{
+    "name": "battery",
+    "description": "Onboard LiPo battery voltage and charge percentage monitor",
+    "files": [
+        "README.md",
+        "shims.d.ts",
+        "battery.ts"
+    ],
+    "public": true,
+    "dependencies": {
+        "core": "file:../core"
+    }
+}

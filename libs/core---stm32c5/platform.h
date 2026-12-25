@@ -26,6 +26,7 @@
 #define CODAL_SPI STM32C5SPI
 #define CODAL_I2C STM32C5I2C
 #define CODAL_TIMER Timer
+#define CODAL_SERIAL codal::STM32C5Serial
 
 typedef uint8_t PinName;
 

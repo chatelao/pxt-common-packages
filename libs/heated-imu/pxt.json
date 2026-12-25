@@ -1,0 +1,14 @@
+{
+    "name": "heated-imu",
+    "description": "6-axis IMU (accelerometer + gyroscope) with thermally guarded PWM heater",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "imu.ts"
+    ],
+    "public": true,
+    "dependencies": {
+        "core": "file:../core"
+    }
+}

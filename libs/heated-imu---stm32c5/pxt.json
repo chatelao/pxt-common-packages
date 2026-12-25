@@ -1,0 +1,11 @@
+{
+    "name": "heated-imu---stm32c5",
+    "additionalFilePath": "../heated-imu",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "imu.ts",
+        "imu.cpp"
+    ]
+}

@@ -1,0 +1,10 @@
+{
+    "name": "battery---stm32c5",
+    "additionalFilePath": "../battery",
+    "files": [
+        "README.md",
+        "shims.d.ts",
+        "battery.ts",
+        "battery.cpp"
+    ]
+}
