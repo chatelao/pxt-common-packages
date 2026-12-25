@@ -1,0 +1,14 @@
+{
+    "name": "can",
+    "description": "CAN / CAN FD communication module with MCU-dependent backend",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "can.ts"
+    ],
+    "public": true,
+    "dependencies": {
+        "core": "file:../core"
+    }
+}

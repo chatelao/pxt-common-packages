@@ -1,0 +1,11 @@
+{
+    "name": "can---stm32c5",
+    "additionalFilePath": "../can",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "can.ts",
+        "can.cpp"
+    ]
+}
