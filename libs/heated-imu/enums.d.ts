@@ -1,4 +1,4 @@
-enum IMUAxis {
+declare const enum IMUAxis {
     //% block="x"
     X = 0,
     //% block="y"
