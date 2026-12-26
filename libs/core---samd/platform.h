@@ -59,7 +59,11 @@ typedef int PinName;
 #define CODAL_PIN ZPin
 #define CODAL_TIMER Timer
 #define CODAL_SPI ZSPI
+#ifdef SAMD21
+#define CODAL_I2C codal::I2C
+#else
 #define CODAL_I2C ZI2C
+#endif
 #define CODAL_JACDAC_WIRE_SERIAL codal::ZSingleWireSerial
 #define CODAL_SERIAL codal::SAMDSerial
 #define CODAL_DAC SAMDDAC
