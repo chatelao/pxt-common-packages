@@ -6,6 +6,7 @@
         "enums.d.ts",
         "shims.d.ts",
         "analog.ts",
-        "analog.cpp"
+        "analog.cpp",
+        "analog_target.cpp"
     ]
 }

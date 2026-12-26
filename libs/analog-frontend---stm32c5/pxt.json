@@ -1,0 +1,12 @@
+{
+    "name": "analog-frontend---stm32c5",
+    "additionalFilePath": "../analog-frontend",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "analog.ts",
+        "analog.cpp",
+        "analog_target.cpp"
+    ]
+}
