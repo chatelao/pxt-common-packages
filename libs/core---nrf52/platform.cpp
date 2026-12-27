@@ -153,3 +153,8 @@ int *getBootloaderConfigData() {
 void cpu_clock_init() {
     // missing in Codal
 }
+
+// codal-nrf52840-dk links with -Wl,--wrap,atexit; newlib 4.4 crt0 references atexit(__libc_fini_array)
+extern "C" __attribute__((weak)) int __wrap_atexit(void (*)(void)) {
+    return 0;
+}

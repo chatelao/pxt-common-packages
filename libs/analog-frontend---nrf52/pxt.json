@@ -1,0 +1,12 @@
+{
+    "name": "analog-frontend---nrf52",
+    "additionalFilePath": "../analog-frontend",
+    "description": "nRF52 hardware COMP analog comparator backend for the generic analog-frontend package",
+    "files": [
+        "README.md",
+        "enums.d.ts",
+        "shims.d.ts",
+        "analog.ts",
+        "analog_target.cpp"
+    ]
+}

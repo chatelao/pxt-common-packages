@@ -1,0 +1,9 @@
+{
+    "name": "battery---adc",
+    "additionalFilePath": "../battery",
+    "description": "Generic ADC voltage-divider LiPo battery monitor (reusable across RP2350, nRF52840, RP2040, SAMD21, etc.)",
+    "files": [
+        "README.md",
+        "battery.ts"
+    ]
+}
